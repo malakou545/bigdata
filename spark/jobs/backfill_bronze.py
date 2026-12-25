@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from common import get_spark, lakehouse_root, kafka_bootstrap  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
 
-TOPIC_PATTERN = "transactions|bank\\.public\\..*"
+TOPIC_PATTERN = os.environ.get(
+    "TOPIC_PATTERN", r"transactions|bank\.public\..*")
 BRONZE_PATH = f"{lakehouse_root()}/bronze/events"
 
 

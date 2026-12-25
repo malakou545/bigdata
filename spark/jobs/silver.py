@@ -40,6 +40,8 @@ SILVER = f"{ROOT}/silver"
 QUARANTINE = f"{SILVER}/quarantine"
 STATE_PATH = f"{ROOT}/_meta/silver_state"
 SALT = os.environ.get("PII_SALT", "aml-salt-2024")
+# topic PaySim lu par Silver (surchargeable pour les runs sur echantillon)
+TX_TOPIC = os.environ.get("TX_TOPIC", "transactions")
 
 TX_SCHEMA = StructType([
     StructField("event_id", StringType()),
@@ -346,7 +348,7 @@ def main() -> None:
     overall_ok = True
 
     # ---------------- transactions (PaySim) ----------------
-    tx_raw = bronze.filter(F.col("topic") == "transactions")
+    tx_raw = bronze.filter(F.col("topic") == TX_TOPIC)
     if wm_tx:
         tx_raw = tx_raw.filter(F.col("ingested_at") > F.lit(wm_tx).cast("timestamp"))
     tx_in = transform_transactions(tx_raw)

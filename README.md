@@ -214,3 +214,10 @@ disque C: était plein (cause racine identifiée : VHDX WSL sans espace).
 - PaySim est un dataset **simulé** (agent-based) — pas de données bancaires
   réelles ; le jeu `wire_transfers` (Debezium) compense avec des scénarios
   LCB-FT explicites.
+- Le bucket `lakehouse-sample` (topic `transactions_sample`) contient un
+  **échantillon aléatoire de 10 % de PaySim (seed 42)** utilisé pour la
+  démonstration bornée : il valide la chaîne Bronze→Silver→Gold et le
+  split temporel, mais ne couvre ni le volume complet ni les flux CDC.
+- LocalStack (S3) reste le maillon fragile : les snapshots ne sont
+  écrits qu'à l'arrêt gracieux (`stop_grace_period: 300s`) — Kafka est
+  la source de vérité pour tout rejeu.

@@ -113,6 +113,23 @@
   sans `stop_grace_period` suffisant ; idéalement backup
   `awslocal s3 sync` avant les ops lourdes.
 
+## Échantillon de démonstration (25/12 soir) — LIMITE documentée
+- Bucket `lakehouse-sample`, topic Kafka `transactions_sample`, fichier
+  `data/raw/paysim_sample10.csv` = **10 % aléatoire de PaySim, seed 42**
+  (636 262 lignes, steps 1–742, 817 fraudes).
+- Chaîne complète rejouée : producer → Kafka → `backfill_bronze.py`
+  (TOPIC_PATTERN=transactions_sample) → `silver.py` (TX_TOPIC=…,
+  LAKEHOUSE_BUCKET=lakehouse-sample) → `gold.py` (SYNC_PG=false).
+- Mesures : TRAIN step<600 = 625 811 lignes / 645 fraudes ;
+  TEST step≥600 = 10 451 lignes / 172 fraudes ; GX 7/7 checks OK ;
+  0 doublon content_key (passe unique, pas de rejeu dans cet échantillon).
+- **Limite** : l'échantillon est aléatoire sur tout le dataset — il
+  démontre la chaîne et le split temporel, mais ne représente pas le
+  volume production (6,36M) ni les scénarios CDC (`bank.public.*`
+  absents du bucket sample : silver clients/accounts/wire = 0).
+- Le bucket `lakehouse` contient le backfill 7,2M (Bronze seul,
+  Silver interrompu) — données conservées, non mélangées.
+
 ## Commandes clés
 ```bash
 export PATH="$PATH:/c/Program Files/Docker/Docker/resources/bin"
