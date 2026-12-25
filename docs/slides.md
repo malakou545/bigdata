@@ -39,7 +39,7 @@ Deux sources en flux/CDC ✔ · volume justifiant le distribué ✔
 - **Un seul chemin** : Kafka → Bronze → Silver → Gold
 - Données **nativement événementielles** → pas de double logique batch/stream
 - **Rejeu = relecture Kafka** (offset earliest) — démontré par DAG dédié
-- Limites : rétention 7 j, micro-batch 10 min
+- Limites : rétention 14 j, micro-batch 10 min
 
 > Pourquoi pas Lambda ? Logique unique, pas de réconciliation batch/speed.
 
@@ -52,7 +52,7 @@ PaySim.csv ──► producer ──► Kafka ──► bronze_stream ──► 
 Postgres ──► Debezium ──► Kafka ────────────────────────────────┤
                                               silver.py ─► Silver
                                               gx_validate (gate)
-                                              gold.py ─► Gold ─► Superset
+                                              gold.py ─► Gold ─► Metabase
                                               ml_train / score ─► MLflow ─► alerts
 Airflow orchestre tout + OpenLineage → Marquez · Grafana ← Kafka/Postgres
 ```
@@ -85,7 +85,7 @@ Gold métier.
 
 ## 8. Qualité — Great Expectations
 
-- Suite sur `silver/transactions` : non-null, **unicité event_id**,
+- Suite sur `silver/transactions` : non-null, **unicité content_key**,
   bornes métier, type autorisé, step ∈ [0,743]
 - **Gate qualité** : échec ⇒ code ≠ 0 ⇒ le DAG Airflow s'arrête avant Gold
 - Résultats persistés (`gold/gx_validation_result`) + data docs
@@ -100,18 +100,18 @@ Cube Gold (grain jour/heure/type/pays/risque) :
 - Fraude : montants, taux par compte, `risk_tier`
 - LCB-FT : corridors à risque, **smurfing < 10 k€**, pays bénéficiaires
 
-Consommé par Superset (via repli JDBC Postgres) et Spark SQL.
+Consommé par Metabase (via repli JDBC Postgres) et Spark SQL.
 
 ---
 
 ## 10. Machine Learning
 
-- **Features** : montant log, soldes/ratios, type one-hot, heure/jour,
-  marchand, **historique glissant du donneur** (rupture de comportement)
+- **Features** : montant log, type one-hot, heure/jour, marchand,
+  **historique glissant du donneur** (pas de soldes : fuite) (rupture de comportement)
 - **Modèle** : GBTClassifier MLlib, `weightCol` (fraude 0,13 %),
   split temporel train<600 / test≥600 (pas de fuite)
 - **Métriques** : AUC, PR-AUC, précision/rappel — loguées MLflow
-- **Sortie** : `gold.alerts` → dashboard Superset
+- **Sortie** : `gold.alerts` → dashboard Metabase
 
 ---
 
@@ -131,7 +131,7 @@ manuel  : aml_kappa_replay → backfill Kafka → silver → gold   (rejeu Kappa
 
 ## 12. Restitution & temps réel
 
-- **Superset** : dashboard « AML — Pilotage LCB-FT » auto-provisionné
+- **Metabase** : dashboard « AML — Pilotage LCB-FT » auto-provisionné
   (5 charts : volume, fraude, corridors, smurfing, top alertes)
 - **Grafana** : lag consumer groups, messages/s Kafka, bytes,
   transactions Postgres/s — refresh 10 s
@@ -151,8 +151,8 @@ manuel  : aml_kappa_replay → backfill Kafka → silver → gold   (rejeu Kappa
 ## 14. Limites & perspectives
 
 **Limites** : micro-batch 10 min (Kappa assumé) · rétention Kafka 7 j ·
-`docker exec` local (→ K8s/SparkOperator en prod) · PaySim simulé ·
-repli JDBC pour Superset.
+`docker exec` local (→ K8s/SparkOperator en prod) · PaySim simulé · **démo sur échantillon 10 %** (seed 42) ·
+repli JDBC pour Metabase.
 
 **Perspectives** : scoring streaming <1 min · data/model drift ·
 feature store · isolation forest non supervisé · tiering Kafka→S3.

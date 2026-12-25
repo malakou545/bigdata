@@ -215,9 +215,13 @@ disque C: était plein (cause racine identifiée : VHDX WSL sans espace).
   réelles ; le jeu `wire_transfers` (Debezium) compense avec des scénarios
   LCB-FT explicites.
 - Le bucket `lakehouse-sample` (topic `transactions_sample`) contient un
-  **échantillon aléatoire de 10 % de PaySim (seed 42)** utilisé pour la
-  démonstration bornée : il valide la chaîne Bronze→Silver→Gold et le
-  split temporel, mais ne couvre ni le volume complet ni les flux CDC.
+  **échantillon aléatoire de 10 % de PaySim (seed 42)**, recréable via
+  `python scripts/make_sample.py --input data/raw/paysim.csv
+  --output data/raw/paysim_sample10.csv` : il valide la chaîne
+  Bronze→Silver→Gold (transactions + CDC `bank.public.*`), le split
+  temporel et le ML, mais ne couvre pas le volume complet 6,36M.
+  Le DAG `aml_pipeline` cible ce bucket (variables `AML_BUCKET` /
+  `AML_TX_TOPIC` surchargeables).
 - LocalStack (S3) reste le maillon fragile : les snapshots ne sont
   écrits qu'à l'arrêt gracieux (`stop_grace_period: 300s`) — Kafka est
   la source de vérité pour tout rejeu.

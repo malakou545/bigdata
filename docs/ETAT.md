@@ -139,3 +139,36 @@ docker compose logs -f <service>
 docker compose up -d --build   # retry si réseau KO
 bash scripts/setup_connectors.sh   # si connecteur absent
 ```
+
+## Finalisation sur lakehouse-sample (26/12) — état mesuré
+- **CDC ingéré** : `backfill_bronze.py` avec
+  `TOPIC_PATTERN="transactions_sample|bank\.public\..*"` → Bronze 1 423 442
+  lignes (tx ré-échantillonnées + clients/accounts/wire_transfers Debezium).
+  Silver incrémental : transactions 636 262 (dédup content_key absorbe le
+  double passage), **clients 34 388, accounts 42 202, wire_transfers
+  74 328 (GX OK)** → `gold/wire_daily` alimenté (plus "PATH_NOT_FOUND").
+- **Gold** : kpi_hourly, kpi_daily, account_stats, wire_daily, tx_cube,
+  features 636 262 lignes (SYNC_PG=false pour ne pas écraser gold.* PG).
+- **Cube OLAP** : `tx_cube` (GROUPING SETS jour/heure/type/fraude) requêté
+  en Spark SQL — détail, rollup jour, rollup fraude (817 fraude /
+  635 445 legit = 636 262).
+- **ML** : `ml_train.py` → train=13 314 (toutes fraudes + 2 % legit),
+  test=10 451 ; **AUC=0,9434 PR-AUC=0,4010 Acc=0,8484 P=0,0886 R=0,8837** ;
+  modèle `aml-fraud-model` v1, alias **Production**, run MLflow
+  289c4997f5a749e195165c7ab7b02594. `score_alerts.py` : 6 902 transactions
+  scorées (step≥670) → 2 790 suspects / **1 144 alertes** (seuil 0,5) →
+  `gold.alerts` Delta + sync Postgres.
+- **Correctif ML** : `probability` est un VectorUDT — extraction via
+  `pyspark.ml.functions.vector_to_array` (ml_train.py, score_alerts.py).
+- **Metabase** : dashboard id=3 « AML — Pilotage LCB-FT », 5 cards
+  (TX/jour, fraude/légitime, virements/risque, smurfing, top alertes) —
+  card 44 vérifiée : 50 lignes retournées. `metabase_setup.py` rendu
+  idempotent (setup 403, database existante, PUT /dashboard/:id avec
+  dashcards id négatif — API Metabase ≥ 0.50).
+- **Grafana** : kafka-exporter réparé (`command: --kafka.server=kafka:29092`
+  — l'env KAFKA_BROKERS seule était ignorée) → **3/3 targets Prometheus UP**
+  (prometheus, kafka-exporter, postgres-exporter).
+- **Airflow** : `aml_pipeline` cible désormais `lakehouse-sample` via env
+  par tâche (`LAKEHOUSE_BUCKET`, `TX_TOPIC`, `TOPIC_PATTERN`, `SYNC_PG`)
+  + `inlets/outlets` Dataset (lineage Marquez). Correctif : valeurs `-e`
+  quotées (le `|` de TOPIC_PATTERN cassait la commande bash).

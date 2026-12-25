@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from common import get_spark, lakehouse_root  # noqa: E402
 import feature_cols  # noqa: E402
 from pyspark.sql import functions as F  # noqa: E402
+from pyspark.ml.functions import vector_to_array  # noqa: E402
 from delta.tables import DeltaTable  # noqa: E402
 
 ROOT = lakehouse_root()
@@ -64,7 +65,8 @@ def main() -> None:
     data = feature_cols.prepare_features(recent)
     pred = model.transform(data)
 
-    alerts = (pred.withColumn("fraud_probability", F.col("probability").getItem(1))
+    alerts = (pred.withColumn("fraud_probability",
+                              vector_to_array(F.col("probability"))[1])
               .withColumn("pred_label", F.when(F.col("fraud_probability") >= ALERT_THRESHOLD, 1).otherwise(0))
               .filter(F.col("fraud_probability") >= ALERT_THRESHOLD * 0.5)  # top suspects
               .select("event_id", "step", "tx_ts", "tx_hour", "type",

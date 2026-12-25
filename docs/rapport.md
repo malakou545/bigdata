@@ -309,22 +309,36 @@ Indicateurs exposés (tables Gold, SQL Spark ou Postgres) :
 
 ### 8.3 Résultats
 
-Les métriques sont enregistrées par `ml_train.py` dans MLflow
-(expérience `aml-fraud`) à chaque exécution :
+Run mesuré sur `lakehouse-sample` (échantillon 10 % PaySim, seed 42,
+636 262 transactions, split temporel step < 600 / ≥ 600) — MLflow
+expérience `aml-fraud`, run `289c4997f5a749e195165c7ab7b02594` :
 
-- `auc`, `pr_auc`, `accuracy`, `precision`, `recall`, `tp/fp/fn/tn`,
-  `train_seconds`.
+| Métrique | Valeur |
+|---|---|
+| train / test | 13 314 / 10 451 lignes |
+| AUC ROC | **0,9434** |
+| PR-AUC | **0,4010** |
+| Accuracy | 0,8484 |
+| Précision / Rappel (seuil 0,5) | 0,0886 / 0,8837 |
 
-> Les valeurs exactes du run sont dans MLflow (`http://localhost:5000`)
-> et dans `docs/ETAT.md` — section « Runs » de l'expérience `aml-fraud`.
-> Aucune métrique n'est rapportée sans exécution réelle.
+Le train est sous-échantillonné (toutes les fraudes + 2 % des légitimes)
+mais le **test garde le taux de fraude réel** de la période → les
+métriques reflètent la production. Le rappel élevé (0,88) traduit la
+priorité métier « ne pas rater une fraude » ; la précision faible
+(0,09) illustre le coût des faux positifs — attendu à 0,13 % de fraude.
+
+Le modèle est enregistré dans le registre `aml-fraud-model` (version 1,
+alias **Production**) ; `score_alerts.py` l'a chargé pour scorer
+6 902 transactions récentes (step ≥ 670) → **2 790 suspects,
+1 144 alertes** au seuil 0,5, écrites dans `gold.alerts` (Delta) et
+synchronisées vers Postgres `gold.alerts` pour Metabase.
 
 ### 8.4 Scoring et alertes
 
 `score_alerts.py` (cycle Airflow) charge `models:/aml-fraud-model@
 Production`, score les transactions récentes (`gold.features`, fenêtre
 `SCORE_LOOKBACK_STEPS=72`), écrit `gold.alerts` (probabilité, prédiction,
-contexte transaction) et synchronise le top vers Postgres pour Superset.
+contexte transaction) et synchronise le top vers Postgres pour Metabase.
 Le seuil `ALERT_THRESHOLD=0.5` est configurable.
 
 ---
@@ -433,7 +447,8 @@ transactions).
 
 1. **Latence** : micro-batch 10 min (Kappa assumé) — pas de scoring
    continu à la milliseconde.
-2. **Rétention Kafka 7 j** : borne le rejeu ; tiering S3 en prod.
+2. **Rétention Kafka 14 j** (`retention.ms=1209600000`) : borne le
+   rejeu ; tiering S3 en prod.
 3. **Couplage Docker local** : `docker exec` Airflow→Spark ; en prod,
    cluster Spark sur K8s + `SparkKubernetesOperator`.
 4. **Dataset simulé** : PaySim est agent-based (pas de données bancaires
@@ -443,6 +458,12 @@ transactions).
    reste la source ; un engine SQL distribué (Trino) serait plus pur.
 6. **Modèle unique** : GBT binaire ; des modèles par segment
    (corridor, canal) et l'explicabilité (SHAP) sont des perspectives.
+7. **Échantillon de démonstration** : la chaîne validée tourne sur
+   `lakehouse-sample` = 10 % aléatoire de PaySim (seed 42,
+   `scripts/make_sample.py`, topic `transactions_sample`). Le bucket
+   `lakehouse` conserve le backfill complet 7,2M (Bronze). L'échantillon
+   prouve chaîne, split temporel et ML ; il ne représente ni le volume
+   production ni l'historique complet des rejeux.
 
 ### 12.2 Perspectives
 

@@ -31,6 +31,7 @@ def main() -> None:
     from pyspark.ml.classification import GBTClassifier
     from pyspark.ml.evaluation import (BinaryClassificationEvaluator,
                                      MulticlassClassificationEvaluator)
+    from pyspark.ml.functions import vector_to_array
 
     mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", "http://mlflow:5000"))
     mlflow.set_experiment(EXPERIMENT)
@@ -72,9 +73,10 @@ def main() -> None:
         acc = acc_eval.evaluate(pred)
 
         # matrice de confusion au seuil 0.5
-        scored = pred.withColumn("pred_label",
-                                 F.when(F.col("probability")
-                                                     .getItem(1) >= 0.5, 1).otherwise(0))
+        scored = pred.withColumn(
+            "pred_label",
+            F.when(vector_to_array(F.col("probability"))[1] >= 0.5, 1)
+            .otherwise(0))
         tp = scored.filter("label = 1 AND pred_label = 1").count()
         fp = scored.filter("label = 0 AND pred_label = 1").count()
         fn = scored.filter("label = 1 AND pred_label = 0").count()

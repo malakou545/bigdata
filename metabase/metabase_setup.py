@@ -51,7 +51,7 @@ def setup():
         "prefs": {"site_name": "AML Decision Platform",
                   "site_locale": "fr", "report_timezone": "UTC"},
     }, timeout=15)
-    if r.status_code == 400:
+    if r.status_code in (400, 403):
         print("[mb] setup refuse (deja initialise?) -> continuation")
         return
     r.raise_for_status()
@@ -66,6 +66,10 @@ def login():
 
 
 def create_database():
+    existing = find_database()
+    if existing:
+        print("[mb] database deja presente")
+        return existing
     r = session.post(f"{MB}/api/database", json={
         "engine": "postgres",
         "name": "gold_pg",
@@ -178,12 +182,22 @@ def make_dashboard(card_ids):
 
     dash = session.get(f"{MB}/api/dashboard/{dash_id}", timeout=10).json()
     existing_cards = {c["card_id"] for c in dash.get("dashcards", [])}
-    new_cards = [{"card_id": cid, "row": i // 2, "col": (i % 2) * 12,
-                  "size_x": 12, "size_y": 6} for i, cid in enumerate(card_ids)
-                 if cid not in existing_cards]
-    if new_cards:
-        session.put(f"{MB}/api/dashboard/{dash_id}/cards",
-                    json={"cards": new_cards}, timeout=15)
+    todo = [cid for cid in card_ids if cid not in existing_cards]
+    if todo:
+        # Metabase >= 0.50 : PUT /dashboard/:id avec dashcards a id negatif
+        # (les nouvelles cards sont creees, les existantes conservees).
+        offset = len(dash.get("dashcards", []))
+        dashcards = [
+            {"id": -(i + 1), "card_id": cid,
+             "row": (offset + i) // 2, "col": ((offset + i) % 2) * 12,
+             "size_x": 12, "size_y": 6, "series": [],
+             "parameter_mappings": [], "visualization_settings": {},
+             "dashboard_tab_id": None}
+            for i, cid in enumerate(todo)
+        ]
+        r = session.put(f"{MB}/api/dashboard/{dash_id}",
+                        json={"dashcards": dashcards}, timeout=15)
+        r.raise_for_status()
     print(f"[mb] dashboard pret: {MB}/dashboard/{dash_id}")
 
 
