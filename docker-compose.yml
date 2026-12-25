@@ -222,7 +222,10 @@ services:
       _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-airflow}
       SPARK_CONTAINER: spark
       REPO_DIR: /opt/aml
-      OPENLINEAGE_ENDPOINT: http://marquez:5000
+      # OPENLINEAGE_URL active le plugin provider (gate _is_disabled) ;
+      # OPENLINEAGE_ENDPOINT est lu par openlineage-python pour le transport.
+      OPENLINEAGE_URL: http://marquez:5000
+      OPENLINEAGE_ENDPOINT: http://marquez:5000/api/v1/lineage
       AIRFLOW__OPENLINEAGE__NAMESPACE: aml-bigdata
     volumes:
       - ./airflow/dags:/opt/airflow/dags:ro
@@ -251,7 +254,8 @@ services:
       _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_USER:-airflow}
       _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-airflow}
       SPARK_CONTAINER: spark
-      OPENLINEAGE_ENDPOINT: http://marquez:5000
+      OPENLINEAGE_URL: http://marquez:5000
+      OPENLINEAGE_ENDPOINT: http://marquez:5000/api/v1/lineage
       AIRFLOW__OPENLINEAGE__NAMESPACE: aml-bigdata
     volumes:
       - ./airflow/dags:/opt/airflow/dags:ro
