@@ -22,11 +22,6 @@ LABEL_COL = "label"
 
 
 def build_assembler() -> VectorAssembler:
-    bool_cols = ["is_merchant_dest", "is_transfer", "is_cash_out",
-                 "is_cash_in", "is_payment", "is_debit"]
-    cols = [c for c in NUMERIC_COLS if c not in bool_cols] + \
-           [c.cast("double") for c in bool_cols]
-    # VectorAssembler n'accepte pas de cast inline -> on caste en amont
     return VectorAssembler(inputCols=NUMERIC_COLS, outputCol="features")
 
 

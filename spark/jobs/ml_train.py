@@ -42,22 +42,17 @@ def main() -> None:
     # dedup sur le contenu PaySim d'origine : les rejeux Kafka creent des
     # doublons (nouvel event_id, meme contenu) — aucun doublon train/test.
     df = df.dropDuplicates(["content_key"])
-    # sous-echantillonnage pour la faisabilite locale : on garde TOUTES les
-    # fraudes et un echantillon des non-fraudes (ratio ~ 1:30)
-    fraud = df.filter("label = 1")
-    legit = df.filter("label = 0").sample(withReplacement=False, fraction=0.02, seed=42)
-    data = fraud.unionByName(legit)
-    print(f"[ml] dataset equilibre: {data.count()} lignes "
-          f"({fraud.count()} fraudes)", flush=True)
-
-    data = feature_cols.prepare_features(data) \
+    data = feature_cols.prepare_features(df) \
         .withColumn("weight", F.when(F.col("label") == 1,
                                                   F.lit(30.0))
-                    .otherwise(F.lit(1.0))) \
-        .cache()
+                    .otherwise(F.lit(1.0)))
 
-    train = data.filter(f"step < {TRAIN_MAX_STEP}")
+    # sous-echantillonnage du TRAIN uniquement (toutes les fraudes + 2 % des
+    # legitimes) ; le test garde le taux de fraude reel de la periode.
+    train = data.filter(f"step < {TRAIN_MAX_STEP}") \
+        .sampleBy("label", fractions={0: 0.02, 1: 1.0}, seed=42).cache()
     test = data.filter(f"step >= {TRAIN_MAX_STEP}")
+    print(f"[ml] train={train.count()} test={test.count()}", flush=True)
 
     gbt = GBTClassifier(labelCol="label", featuresCol="features",
                         maxIter=60, maxDepth=5, stepSize=0.08,
