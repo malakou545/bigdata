@@ -28,9 +28,11 @@ if SPARK_CONTAINER == "spark":
 JOBS_DIR = "/opt/aml/jobs"
 
 
-def spark_job(job: str, args: str = "", master: str = "local[2]") -> str:
+def spark_job(job: str, args: str = "", master: str = "local[2]",
+              env: str = "") -> str:
+    env_part = f"-e {env} " if env else ""
     return (
-        f"docker exec {SPARK_CONTAINER} /opt/spark/bin/spark-submit "
+        f"docker exec {env_part}{SPARK_CONTAINER} /opt/spark/bin/spark-submit "
         f"--master {master} --conf spark.sql.shuffle.partitions=8 "
         f"{JOBS_DIR}/{job}.py {args}"
     )
@@ -104,7 +106,8 @@ with DAG(
     )
     silver_r = BashOperator(
         task_id="silver_reprocess",
-        bash_command=spark_job("silver"),
+        # rejeu complet : on repart du journal Kafka dans son integralite
+        bash_command=spark_job("silver", env="SILVER_FULL_REBUILD=1"),
     )
     gold_r = BashOperator(
         task_id="gold_rebuild",

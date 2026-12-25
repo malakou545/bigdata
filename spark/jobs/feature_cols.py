@@ -1,16 +1,12 @@
 """Definition partagee du vecteur de features ML (train + scoring)."""
 from pyspark.ml.feature import VectorAssembler
 
-# Colonnes numeriques/utilisees par le modele (issues de gold.features)
+# Colonnes numeriques/utilisees par le modele (issues de gold.features).
+# Les colonnes de solde PaySim (old/newbalance*) et leurs derivees
+# (ratios, differences) sont exclues : elles font fuite vers le label
+# et ne sont pas des features metier legitimes pour la detection.
 NUMERIC_COLS = [
     "amount_log",
-    "oldbalanceOrg",
-    "newbalanceOrg",
-    "oldbalanceDest",
-    "newbalanceDest",
-    "balance_ratio_org",
-    "balance_ratio_dest",
-    "balance_diff_org",
     "prior_tx_count",
     "prior_amount_sum",
     "tx_hour",

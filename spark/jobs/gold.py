@@ -125,27 +125,48 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[gold] wires ignorees: {e}", flush=True)
 
+    # ---------------- Cube analytique Spark SQL (GROUPING SETS) ----------------
+    # Agregation multi-niveaux : (jour, heure, type, fraude), (jour, type),
+    # (jour), (type), (is_fraud) et total global — un seul scan.
+    tx.createOrReplaceTempView("silver_tx")
+    cube = spark.sql("""
+        SELECT tx_day, tx_hour, type, CAST(is_fraud AS INT) AS is_fraud,
+               GROUPING(tx_day)  AS g_day,
+               GROUPING(tx_hour) AS g_hour,
+               GROUPING(type)    AS g_type,
+               GROUPING(is_fraud) AS g_fraud,
+               COUNT(*)          AS tx_count,
+               SUM(amount)       AS total_amount,
+               AVG(amount)       AS avg_amount,
+               COUNT(DISTINCT nameOrig) AS unique_senders
+        FROM silver_tx
+        GROUP BY GROUPING SETS (
+            (tx_day, tx_hour, type, is_fraud),
+            (tx_day, type),
+            (tx_day),
+            (type),
+            (is_fraud),
+            ()
+        )
+    """)
+    write_delta(cube, "tx_cube")
+    sync_pg(cube, "tx_cube")
+
     # ---------------- Features ML ----------------
-    # Features par transaction : montant (log), soldes, type, heure, jour,
+    # Features par transaction : montant (log), type, heure, jour,
     # indicateurs merchant, et historique glissant du donneur (count/sum avant).
+    # Les colonnes de solde PaySim et leurs derivees sont exclues (fuite label).
     w2 = Window.partitionBy("nameOrig").orderBy("step")
     feat = (tx.withColumn("prior_tx_count", F.count("*").over(w2) - 1)
               .withColumn("prior_amount_sum", F.sum("amount").over(w2) - F.col("amount"))
-              .withColumn("balance_ratio_org",
-                          F.col("amount") / F.greatest(F.col("oldbalanceOrg"), F.lit(1.0)))
-              .withColumn("balance_ratio_dest",
-                          F.col("amount") / F.greatest(F.col("oldbalanceDest"), F.lit(1.0)))
-              .withColumn("balance_diff_org", F.col("newbalanceOrg") - F.col("oldbalanceOrg"))
               .withColumn("is_transfer", F.col("type") == "TRANSFER")
               .withColumn("is_cash_out", F.col("type") == "CASH_OUT")
               .withColumn("is_cash_in", F.col("type") == "CASH_IN")
               .withColumn("is_payment", F.col("type") == "PAYMENT")
               .withColumn("is_debit", F.col("type") == "DEBIT"))
-    feat = (feat.select("event_id", "step", "tx_ts", "tx_hour", "tx_day", "type",
+    feat = (feat.select("event_id", "content_key", "step", "tx_ts", "tx_hour", "tx_day", "type",
                         "nameOrig", "nameDest", "is_merchant_dest",
-                        "amount", "amount_log", "oldbalanceOrg", "newbalanceOrg",
-                        "oldbalanceDest", "newbalanceDest",
-                        "balance_ratio_org", "balance_ratio_dest", "balance_diff_org",
+                        "amount", "amount_log",
                         "prior_tx_count", "prior_amount_sum",
                         "is_transfer", "is_cash_out", "is_cash_in", "is_payment", "is_debit",
                         "is_fraud")

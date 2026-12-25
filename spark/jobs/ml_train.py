@@ -39,6 +39,9 @@ def main() -> None:
     spark.sparkContext.setLogLevel("WARN")
 
     df = spark.read.format("delta").load(f"{ROOT}/gold/features")
+    # dedup sur le contenu PaySim d'origine : les rejeux Kafka creent des
+    # doublons (nouvel event_id, meme contenu) — aucun doublon train/test.
+    df = df.dropDuplicates(["content_key"])
     # sous-echantillonnage pour la faisabilite locale : on garde TOUTES les
     # fraudes et un echantillon des non-fraudes (ratio ~ 1:30)
     fraud = df.filter("label = 1")
