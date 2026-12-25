@@ -4,7 +4,7 @@ Plateforme décisionnelle de bout en bout pour la **détection de blanchiment
 d'argent et de financement du terrorisme** : ingestion en flux, lakehouse
 Delta Lake (médaillon Bronze/Silver/Gold), qualité Great Expectations,
 analytics Spark SQL, Machine Learning Spark MLlib + MLflow, orchestration
-Airflow, dashboards Superset, monitoring Grafana et gouvernance (Marquez
+Airflow, dashboards Metabase, monitoring Grafana et gouvernance (Marquez
 OpenLineage + RGPD).
 
 > **Architecture : Kappa** — un seul chemin de traitement (stream Kafka),
@@ -28,7 +28,7 @@ OpenLineage + RGPD).
                                                        │        Spark jobs (Airflow)
                                                        │              │
  Services : Kafka(KRaft) · Connect/Debezium · Postgres · LocalStack(S3) · Spark ·
-           Airflow · MLflow · Superset · Grafana · Prometheus · Marquez
+           Airflow · MLflow · Metabase · Grafana · Prometheus · Marquez
 ```
 
 ## Démarrage rapide
@@ -43,8 +43,9 @@ Python 3.11+.
 # 2. Configuration
 cp .env.example .env
 
-# 3. Build + démarrage de la stack (18 services)
-docker compose up -d --build
+# Démarrage rapide (ou : make full / make dev)
+docker compose up -d --build    # stack de base
+docker compose --profile catalog up -d   # + Marquez (catalogue)
 
 # 4. Initialisation (une fois les conteneurs sains)
 bash scripts/setup_connectors.sh       # enregistre le connecteur Debezium
@@ -54,11 +55,12 @@ bash scripts/setup_connectors.sh       # enregistre le connecteur Debezium
 
 | Service      | URL                              | Identifiants            |
 |--------------|----------------------------------|-------------------------|
-| Superset     | http://localhost:8088             | admin / admin           |
+| Metabase     | http://localhost:8088             | admin@aml.local / voir `.env` |
 | Grafana      | http://localhost:3000             | admin / admin           |
-| Airflow      | http://localhost:8080             | airflow / airflow       |
+| Airflow      | http://localhost:8080             | airflow / voir `.env`   |
 | MLflow       | http://localhost:5000             | —                       |
-| Marquez      | http://localhost:3001             | —                       |
+| Marquez API  | http://localhost:5001             | —                       |
+| Marquez Web  | http://localhost:3001             | —                       |
 | LocalStack   | http://localhost:4566 (S3 API)    | test / test             |
 | Kafka (ext.) | localhost:9092                    | PLAINTEXT               |
 | Spark UI     | http://localhost:4040             | —                       |
@@ -69,18 +71,22 @@ bash scripts/setup_connectors.sh       # enregistre le connecteur Debezium
 |--------|---------|----------|
 | **Bronze** | Events bruts Kafka (topic, key, value, timestamp) — aucune transformation | `bronze_stream.py` (Structured Streaming, continu) + `backfill_bronze.py` (rejeu) |
 | **Silver** | Transactions typées/dédupliquées, clients **pseudonymisés** (SHA-256 + sel), virements enrichis (flags smurfing/risque) | `silver.py` (batch incrémental par watermark, merge Delta idempotent) |
-| **Gold** | `kpi_hourly`, `kpi_daily`, `account_stats`, `wire_daily`, `features` (ML), `alerts` | `gold.py` + `score_alerts.py`, synchro JDBC → Postgres `gold.*` |
+| **Gold** | `kpi_hourly`, `kpi_daily`, `account_stats`, `wire_daily`, `tx_cube` (cube Spark SQL GROUPING SETS), `features` (ML) | `gold.py` + `score_alerts.py`, synchro JDBC → Postgres `gold.*` |
 
-Le contrôle qualité **Great Expectations** (`gx_validate.py`) s'exécute entre
-Silver et Gold dans le DAG et fait échouer le cycle si la suite n'est pas
-validée (gate qualité).
+Le contrôle qualité **Great Expectations** (`gx_gate()` dans `silver.py`)
+s'exécute **avant** chaque écriture Silver : si la suite échoue ou si GX ne
+peut pas tourner, le lot est isolé dans `silver/quarantine/<table>/` et le
+job sort en erreur — aucun fallback silencieux. `gx_validate.py` rejoue la
+même suite en audit post-écriture (unicité `content_key`).
 
 ## Machine Learning
 
-- **Features** (`gold.features`) : montant (log), soldes avant/après, ratios
-  de solde, type de transaction (one-hot), heure/jour simulés, indicateurs
-  marchand, **historique glissant du donneur** (nombre et montant des
-  transactions antérieures — feature engineering métier).
+- **Features** (`gold.features`) : montant (log), type de transaction
+  (one-hot), heure/jour simulés, indicateur marchand, **historique glissant
+  du donneur** (nombre et montant des transactions antérieures — feature
+  engineering métier). Les **colonnes de solde PaySim et leurs dérivées
+  sont exclues** (fuite vers le label `isFraud`). Dédup sur `content_key`
+  (contenu PaySim d'origine) avant split — aucun doublon train/test.
 - **Modèle** : `GBTClassifier` Spark MLlib, `weightCol` pour compenser le
   déséquilibre (0,13 % de fraude dans PaySim), split temporel
   (train step < 600 / test ≥ 600, pas de fuite).
@@ -117,18 +123,23 @@ validée (gate qualité).
 
 ```
 .
-├── docker-compose.yml          # 18 services
-├── .env.example
+├── docker-compose.yml          # stack complete (profils : catalog, superset)
+├── Makefile                    # make dev|full|spark-job JOB=...|test|lint
+├── .env.example                # tous les secrets (jamais commité)
 ├── data/raw/paysim.csv         # dataset public (gitignoré, ~470 Mo)
 ├── python/                     # producer.py, cdc_writer.py
-├── spark/jobs/                 # bronze_stream, backfill_bronze, silver,
-│                               # gx_validate, gold, ml_train, score_alerts
+├── spark/jobs/                 # bronze_stream, backfill_bronze, silver
+│                               # (gate GX + quarantaine), gx_validate,
+│                               # gold (cube GROUPING SETS), ml_train,
+│                               # score_alerts, dedup_tx, feature_cols
 ├── airflow/dags/aml_pipeline.py
-├── superset/                   # config + création auto dashboard
-├── config/{prometheus,grafana}/
+├── metabase/metabase_setup.py  # provisionnement auto (connexion, dashboard)
+├── config/{prometheus,grafana,marquez}/
 ├── postgres/init.sql           # core banking + schema gold
+├── tests/                      # tests smoke (pytest)
 ├── scripts/                    # dataset, connecteurs
-└── docs/                       # proposition, architecture, rapport, slides
+└── docs/                       # proposition, architecture, rapport, slides,
+                                # ETAT.md (journal d'avancement)
 ```
 
 ## Commandes utiles
@@ -143,9 +154,14 @@ docker compose logs -f bronze-stream spark airflow
 # Rejeu Kappa (reprocessing complet depuis Kafka)
 docker compose exec airflow airflow dags trigger aml_kappa_replay
 
-# Job Spark manuel
-docker exec spark /opt/spark/bin/spark-submit --master local[*] \
+# Job Spark manuel (nom réel du conteneur : aml-bigdata-spark-1)
+make spark-job JOB=gold
+# ou
+docker exec aml-bigdata-spark-1 /opt/spark/bin/spark-submit --master local[*] \
   /opt/aml/jobs/gold.py
+
+# Tests unitaires (sans Docker)
+make test
 
 # Explorer Bronze (Delta sur LocalStack S3)
 docker exec spark python - <<'EOF'

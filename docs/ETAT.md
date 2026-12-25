@@ -53,6 +53,32 @@
 - Metabase : volume H2 reset (lock Liquibase stale après crash Docker).
 - Airflow : SequentialExecutor (SQLite + LocalExecutor incompatibles).
 
+## État au 25/12 (branche feat/aml-hardening)
+- Git : dépôt initialisé dans big/, branche `feat/aml-hardening`,
+  commit baseline + commit Silver/GX/Gold/ML. `.env` et CSV ignorés,
+  aucun secret en dur (vérifié).
+- Silver réécrit : `content_key` = md5 des champs PaySim d'origine
+  (dédup sur contenu, pas event_id) ; merge sur content_key ;
+  `SILVER_FULL_REBUILD=1` pour rejeu complet depuis Bronze.
+- GX réel : `gx_gate()` dans silver.py — suite GX 0.18 (Validator API)
+  exécutée AVANT écriture ; échec → `silver/quarantine/<table>` + exit 1.
+  gx_validate.py = audit post-écriture sur la même suite (unicité
+  content_key). Testé OK sur Spark (7/7 expectations).
+- Gold : cube Spark SQL `tx_cube` (GROUPING SETS jour/heure/type/fraude)
+  + synchro Postgres gold.* ; features ML sans soldes ni dérivées.
+- ML : ml_train dédup content_key avant split temporel step<600/>=600.
+- Marquez : DÉPLOYÉ (API :5001, web :3001) — l'image `latest` exige
+  MARQUEZ_CONFIG yaml (config/marquez/marquez.aml.yml) ; OpenLineage
+  Airflow → http://marquez:5000.
+- Kafka `transactions` : 24,1M msgs (producer relancé à chaque
+  `compose up`, restart: unless-stopped) ; earliest offset = 0,
+  rien encore purgé par la rétention 168h.
+- Producteur : 3e passage PaySim en cours (~3,5M/6,36M).
+- Rebuild Silver complet EN COURS (bash /tmp/silver_rebuild.log dans
+  le conteneur spark) ; DAGs Airflow en pause pendant le rebuild.
+- Tests : `make test` / `pytest tests/` (smoke, skip si pas de pyspark).
+- Makefile créé : dev/full/up/down/spark-job/test/lint/demo.
+
 ## Commandes clés
 ```bash
 export PATH="$PATH:/c/Program Files/Docker/Docker/resources/bin"
