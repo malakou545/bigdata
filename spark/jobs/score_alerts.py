@@ -70,7 +70,7 @@ def main() -> None:
               .select("event_id", "step", "tx_ts", "tx_hour", "type",
                       "nameOrig", "nameDest", "is_merchant_dest",
                       "amount", "amount_log", "prior_tx_count", "prior_amount_sum",
-                      "balance_ratio_org", "fraud_probability", "pred_label",
+                      "fraud_probability", "pred_label",
                       "label")
               .withColumn("alert_ts", F.current_timestamp())
               .withColumn("model", F.lit(model_uri)))

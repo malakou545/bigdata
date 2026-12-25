@@ -79,6 +79,21 @@
 - Tests : `make test` / `pytest tests/` (smoke, skip si pas de pyspark).
 - Makefile créé : dev/full/up/down/spark-job/test/lint/demo.
 
+## Incident 25/12 ~16:30 — perte lakehouse + rejeu Kappa
+- **Cause** : LocalStack sans `PERSISTENCE=1` → toutes les données S3
+  (Bronze 19M, Silver, Gold, checkpoints) perdues au redémarrage Docker.
+- **Correctif** : `PERSISTENCE: "1"` ajouté au service localstack
+  (état persisté dans le volume `localstackdata`).
+- **Reprise** : Kafka = journal source de vérité (offset earliest=0,
+  ~34M msgs) → `backfill_bronze.py` relit tout le journal → Bronze
+  reconstruit. C'est la démonstration Kappa la plus forte : le lakehouse
+  entier est récupérable depuis Kafka tant que la rétention 168h tient.
+- **Effet de bord** : silver/transactions écrasé par un rebuild lancé
+  pendant la fenêtre de perte (136k lignes) → reconstruit après backfill.
+- Producteur : N passages PaySim (restart: unless-stopped) → Kafka
+  ~34M msgs pour 6,36M transactions uniques ; dédup `content_key` en
+  Silver absorbe les rejeux.
+
 ## Commandes clés
 ```bash
 export PATH="$PATH:/c/Program Files/Docker/Docker/resources/bin"

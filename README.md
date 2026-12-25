@@ -169,6 +169,41 @@ docker exec spark python - <<'EOF'
 EOF
 ```
 
+## Exécution des jobs Spark sur l'hôte (sans conteneur)
+
+Si Docker Desktop est instable ou trop chargé, les jobs Spark peuvent
+tourner **directement sur l'hôte** pendant que l'infrastructure
+(Kafka, Postgres, LocalStack, Marquez…) reste dans Docker. C'est le mode
+utilisé pour les runs de validation du 25/12 (Silver 2,87M lignes, Gold).
+
+Prérequis : Java 17, Python 3.11+ avec `pyspark`, `delta-spark`,
+`great_expectations`, et les jars Spark dans `.spark-jars-min/`
+(extraits de l'image `aml-spark` + `hadoop-aws` + `winutils.exe`/
+`hadoop.dll` dans `.hadoop/bin` pour Windows).
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-17.0.15.6-hotspot"
+$env:JAVA_TOOL_OPTIONS = "-Djava.library.path=C:\Users\malak\Desktop\big\.hadoop\bin"
+$env:HADOOP_HOME = "C:\Users\malak\Desktop\big\.hadoop"
+$env:AML_JARS_DIR = ".spark-jars-min"
+$env:SPARK_MASTER = "local[2]"
+$env:SPARK_EXTRA_CONF = "spark.sql.shuffle.partitions=8,spark.driver.memory=3g"
+$env:KAFKA_BOOTSTRAP = "localhost:9092"
+$env:S3_ENDPOINT = "http://localhost:4566"
+$env:AWS_ACCESS_KEY_ID = "test"; $env:AWS_SECRET_ACCESS_KEY = "test"
+$env:PGHOST = "localhost"; $env:PGUSER = "aml"; $env:PGPASSWORD = "aml"
+
+python spark/jobs/backfill_bronze.py --limit 3000000
+python spark/jobs/silver.py            # SILVER_FULL_REBUILD=1 pour un rejeu
+python spark/jobs/gold.py
+python scripts/evidence.py             # métriques de preuve (split, dedup, GX)
+```
+
+`common.py` lit `AML_JARS_DIR`, `SPARK_EXTRA_CONF`, `PGHOST`, `PGDB`,
+`S3_ENDPOINT`, `LAKEHOUSE_BUCKET` — aucun chemin en dur vers Docker.
+Le mode hôte a été nécessaire car Docker Desktop crashait quand le
+disque C: était plein (cause racine identifiée : VHDX WSL sans espace).
+
 ## Limites connues
 
 - Le scoring ML tourne en micro-batch (cycle Airflow) et non en continu ;

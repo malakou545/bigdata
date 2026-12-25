@@ -9,6 +9,7 @@ un changement de logique sans chemin batch separe.
 Usage : spark-submit backfill_bronze.py [--since-step N] [--limit N]
 """
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -24,9 +25,10 @@ BRONZE_PATH = f"{lakehouse_root()}/bronze/events"
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--master", default=os.environ.get("SPARK_MASTER", "local[*]"))
     args = ap.parse_args()
 
-    spark = get_spark("bronze-backfill")
+    spark = get_spark("bronze-backfill", master=args.master)
     spark.sparkContext.setLogLevel("WARN")
 
     df = (spark.read.format("kafka")
@@ -44,6 +46,8 @@ def main() -> None:
            .withColumn("ingested_at", F.current_timestamp()))
     if args.limit:
         out = out.limit(args.limit)
+    # moins de fichiers parquet -> moins de PUT S3 -> LocalStack tient
+    out = out.repartition(int(os.environ.get("BACKFILL_FILES", "16")))
 
     t0 = time.time()
     (out.write.format("delta").mode("append")

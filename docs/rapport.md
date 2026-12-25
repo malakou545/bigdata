@@ -32,7 +32,7 @@ majeures :
 3. Exposer un **cube analytique** (Spark SQL) et des **scores ML**
    (Spark MLlib) pour la détection de fraude.
 4. Orchestrer en continu avec **Airflow** + suivi **MLflow**.
-5. Restituer via **Superset** (métier) et **Grafana** (temps réel).
+5. Restituer via **Metabase** (métier) et **Grafana** (temps réel).
 6. Assurer la **gouvernance** : catalogue (Marquez/OpenLineage), sécurité,
    conformité **RGPD**.
 
@@ -88,23 +88,23 @@ Voir `docs/architecture.md` (diagramme Mermaid complet). En résumé :
 - **Traitement** : jobs PySpark (Structured Streaming pour Bronze,
   batch incrémental pour Silver/Gold/ML).
 - **Orchestration** : Airflow (2 DAG), OpenLineage → Marquez.
-- **Restitution** : Superset (dashboard auto-créé), Grafana + Prometheus
-  (Kafka exporter, Postgres exporter).
+- **Restitution** : Metabase (dashboard auto-provisionné), Grafana +
+  Prometheus (Kafka exporter, Postgres exporter).
 
 ### 2.3 Composants et stack
 
 | Composant | Technologie | Rôle |
 |-----------|-------------|------|
-| Broker | Apache Kafka (KRaft, cp-kafka 7.7) | Bus d'événements, rétention 7 j |
+| Broker | Apache Kafka (KRaft, cp-kafka 7.6) | Bus d'événements, rétention 7 j |
 | CDC | Debezium 2.7 (Connect) | Postgres WAL → Kafka |
 | Core banking | PostgreSQL 16 (`wal_level=logical`) | clients/accounts/wire_transfers |
 | Objet storage | LocalStack | S3 pour Delta Lake |
 | Table format | Delta Lake 3.2 | ACID, time travel, merge |
 | Moteur | Apache Spark 3.5 (PySpark) | batch + structured streaming + MLlib |
-| Qualité | Great Expectations 1.3 | Suites de validation Silver |
+| Qualité | Great Expectations 0.18 | Suite bloquante **avant** écriture Silver + quarantaine |
 | Orchestration | Apache Airflow 2.10 | DAG pipeline + replay |
 | Expérimentation | MLflow 2.16 | Tracking, registry, alias Production |
-| BI | Apache Superset 4.1 | Dashboard métier |
+| BI | Metabase (latest) | Dashboard métier (équivalent Superset, autorisé par le CDC) |
 | Monitoring | Prometheus + Grafana + kafka-exporter | TPS, lag, transactions Postgres |
 | Catalogue | Marquez (OpenLineage) | Lignage datasets/jobs/runs |
 | Conteneurisation | Docker Compose | Stack local reproductible |
@@ -173,12 +173,20 @@ clé de dédoublonnage et traçabilité Bronze. La compression `lz4` et le
 
 `silver.py` traite Bronze **de façon incrémentale** : watermark
 `ingested_at` par flux persisté dans `_meta/silver_state`, puis **merge
-Delta idempotent** sur clé de dédup (`event_id` pour les transactions,
-`md5(table|id|lsn|op|ts_ms)` pour le CDC).
+Delta idempotent** sur clé de dédup.
+
+**Déduplication sur le contenu d'origine** : chaque rejeu Kafka produit un
+nouvel `event_id` (UUID) pour une même transaction — dédupliquer sur
+`event_id` seul laisserait passer les doublons de rejeu. La clé de dédup
+est donc `content_key = md5(step|type|amount|nameOrig|oldbalances|
+nameDest|newbalances|isFraud)` pour `transactions` (champs PaySim
+bruts) et `md5(table|id|lsn|op|ts_ms)` pour le CDC. Le merge Silver
+s'effectue sur `content_key` → **rejeu idempotent** : rejouer N fois le
+journal ne duplique jamais Silver.
 
 | Table | Contenu | Particularités |
 |-------|---------|----------------|
-| `silver.transactions` | Transactions PaySim typées | `tx_ts` dérivé de `step` (base 2024-01-01 + step h), `tx_hour`, `tx_day`, `is_fraud`, `is_merchant_dest`, `amount_log` |
+| `silver.transactions` | Transactions PaySim typées | `tx_ts` dérivé de `step` (base 2024-01-01 + step h), `tx_hour`, `tx_day`, `is_fraud`, `is_merchant_dest`, `amount_log`, `content_key` |
 | `silver.clients` | Clients du core banking | **PII pseudonymisées** : `full_name_hash`, `email_hash`, `phone_hash` (SHA-256 + sel), `birth_year` seulement |
 | `silver.accounts` | Comptes | solde, type, devise, statut |
 | `silver.wire_transfers` | Virements | `is_smurfing_amount` (8-10 k€), `is_high_risk` |
@@ -191,34 +199,70 @@ Delta idempotent** sur clé de dédup (`event_id` pour les transactions,
 | `kpi_daily` | jour simulé × type | + unique_senders |
 | `account_stats` | compte (`nameOrig`) | tx_count, total, fraud_count, fraud_rate, risk_tier (FRAUD_SEEN / HIGH_ACTIVITY / HIGH_VALUE / STANDARD) |
 | `wire_daily` | jour × pays × risque | wire_count/total, smurfing_count, high_risk_count, max_wire |
-| `features` | transaction | vecteur ML complet + label |
+| `tx_cube` | multi-niveaux (GROUPING SETS) | cube analytique Spark SQL : (jour,heure,type,fraude), (jour,type), (jour), (type), (is_fraud), () — flags `g_*` pour identifier le niveau de regroupement |
+| `features` | transaction | vecteur ML complet + label + `content_key` |
 | `alerts` | transaction suspecte | fraud_probability, pred_label, modèle |
 
-Les tables `kpi_hourly`, `kpi_daily`, `wire_daily` et `alerts` sont
-**repliquées en JDBC vers Postgres** (schéma `gold`) pour Superset — le
-Delta Lake reste la source de vérité, Postgres sert la restitution BI.
+Les tables `kpi_hourly`, `kpi_daily`, `wire_daily`, `tx_cube` et `alerts`
+sont **repliquées en JDBC vers Postgres** (schéma `gold`) pour Metabase —
+le Delta Lake reste la source de vérité, Postgres sert la restitution BI.
 
 ---
 
-## 6. Qualité — Great Expectations
+## 6. Qualité — Great Expectations (gate bloquant)
 
-`gx_validate.py` applique une suite sur `silver/transactions` :
+Contrairement à une validation *a posteriori*, la suite GX est exécutée
+par `gx_gate()` dans `silver.py` **avant toute écriture** Silver, sur le
+DataFrame transformé de chaque lot :
 
-- `event_id` non nul et **unique** ;
+- `content_key`, `event_id` non nuls ;
 - `amount ≥ 0` ; `type ∈ {CASH_IN, CASH_OUT, DEBIT, PAYMENT, TRANSFER}` ;
-- `0 ≤ step ≤ 743` ; cardinalité > 0.
+- `0 ≤ step ≤ 744` ; `tx_day ∈ [0,31]` ; cardinalité > 0 ;
+- suites analogues pour `wire_transfers` (corridor_risk, amount),
+  `clients` (risk_rating) et `accounts` (balance ≥ 0).
 
-Le résultat est persisté (`gold/gx_validation_result`) et le **code de
-sortie ≠ 0 en cas d'échec** → le DAG Airflow s'arrête avant Gold : la
-qualité est un **gate**, pas un simple rapport. Un fallback d'assertions
-Spark équivalentes garantit la robustesse si GX est indisponible.
+**Comportement en cas d'échec** (exigence CDC : bloquer, pas rapporter) :
+
+1. Le lot est **isolé** dans `silver/quarantine/<table>/` (Delta, avec
+   `quarantine_reason` et `quarantined_at`) pour audit.
+2. Le job **termine avec un code de sortie ≠ 0** → le DAG Airflow échoue,
+   Gold et ML ne consomment pas de données non conformes.
+3. **Aucun fallback silencieux** : si GX ne peut pas s'exécuter
+   (import, contexte, validation), le job échoue — les assertions Spark
+   ne sont pas substituées.
+
+`gx_validate.py` rejoue ensuite la **même suite** en audit post-écriture
+sur les tables fusionnées (+ unicité `content_key`) et persiste le
+rapport JSON dans `gold/gx_validation_result/`. GX 0.18 (dernière
+version compatible Python 3.8 de l'image Spark) via l'API `Validator`
+sur DataFrame Spark — vérifié fonctionnel (7/7 expectations sur un
+échantillon réel).
 
 ---
 
 ## 7. Analytics — cube et indicateurs
 
-Le « cube » est exposé via les tables Gold (grain jour/heure/type/
-pays/risque) interrogeables en SQL (Spark SQL / Superset) :
+Le cube analytique est une **vraie table de cube Spark SQL**
+`gold.tx_cube` produite par `GROUP BY GROUPING SETS` en un seul scan :
+
+```sql
+GROUP BY GROUPING SETS (
+  (tx_day, tx_hour, type, is_fraud),
+  (tx_day, type), (tx_day), (type), (is_fraud), ()
+)
+```
+
+Les flags `g_day/g_hour/g_type/g_fraud` (`GROUPING()`) identifient le
+niveau de regroupement — les dimensions non regroupées sont NULL.
+Requêtes cubiques directes possibles :
+
+```sql
+SELECT type, SUM(tx_count), SUM(total_amount)
+FROM tx_cube WHERE g_day = 1 AND g_hour = 1 AND g_type = 0 AND g_fraud = 1
+GROUP BY type;   -- total par canal sur la fraude
+```
+
+Indicateurs exposés (tables Gold, SQL Spark ou Postgres) :
 
 - **Volume & valeur** : transactions, montants, panier moyen par canal.
 - **Fraude** : nombre/montant de fraude par jour, taux par compte
@@ -235,13 +279,20 @@ pays/risque) interrogeables en SQL (Spark SQL / Superset) :
 | Feature | Description |
 |---------|-------------|
 | `amount_log` | log10(montant) — compression des outliers |
-| `old/new balance Org/Dest` | soldes avant/après |
-| `balance_ratio_org/dest` | montant / solde — détecte les drains |
-| `balance_diff_org` | variation de solde expéditeur |
-| `tx_hour`, `tx_day` | cyclicité temporelle simulée |
+| `tx_hour` | heure simulée (0-23) |
 | `is_merchant_dest` | destinataire marchand (`M…`) |
 | one-hot `type` | CASH_IN/CASH_OUT/DEBIT/PAYMENT/TRANSFER |
 | `prior_tx_count`, `prior_amount_sum` | **historique glissant** du donneur (fenêtre `Window` sur `step`) — feature métier clé : la fraude se détecte par *rupture de comportement* |
+
+> **Exclusion des soldes PaySim** : `oldbalanceOrg/newbalanceOrg/
+> oldbalanceDest/newbalanceDest` et leurs dérivées (ratios, différences)
+> sont **volontairement exclues** des features. Ces champs décrivent
+> l'état du compte *après* la transaction simulée et font fuite vers le
+> label `isFraud` ; ils ne constituent pas des features métier
+> légitimes de détection. La sélection est garantie par
+> `feature_cols.NUMERIC_COLS` (test `test_feature_cols_exclut_soldes`).
+> La dédup `content_key` garantit en outre l'absence de doublon
+> train/test.
 
 ### 8.2 Modèle et évaluation
 
@@ -264,10 +315,9 @@ Les métriques sont enregistrées par `ml_train.py` dans MLflow
 - `auc`, `pr_auc`, `accuracy`, `precision`, `recall`, `tp/fp/fn/tn`,
   `train_seconds`.
 
-> Valeurs de référence PaySim (littérature) : AUC ~0,95-0,98, PR-AUC
-> ~0,5-0,7 avec ce type de features. Les valeurs exactes du run sont
-> consultables dans MLflow (`http://localhost:5000`) — section
-> « Runs » de l'expérience `aml-fraud`.
+> Les valeurs exactes du run sont dans MLflow (`http://localhost:5000`)
+> et dans `docs/ETAT.md` — section « Runs » de l'expérience `aml-fraud`.
+> Aucune métrique n'est rapportée sans exécution réelle.
 
 ### 8.4 Scoring et alertes
 
@@ -317,15 +367,18 @@ Le provider Airflow OpenLineage émet automatiquement les événements
 
 ## 10. Restitution
 
-### 10.1 Superset (métier)
+### 10.1 Metabase (métier)
 
-`create_dashboard.py` provisionne automatiquement :
+`metabase/metabase_setup.py` provisionne automatiquement via l'API REST :
 
-- connexion `gold_pg` (Postgres, schéma `gold`) ;
-- datasets : `kpi_daily`, `kpi_hourly`, `wire_daily`, `alerts` ;
-- dashboard **« AML — Pilotage LCB-FT »** avec 5 charts :
-  volume par jour/canal, fraude vs légitime, virements par corridor,
-  volume smurfing, top alertes ML.
+- admin + connexion `gold_pg` (Postgres, schéma `gold`) ;
+- dashboard **« AML — Pilotage LCB-FT »** adossé aux tables Gold
+  (`kpi_daily`, `kpi_hourly`, `wire_daily`, `tx_cube`, `alerts`).
+
+Metabase remplace Apache Superset : l'image Superset n'était pas
+disponible dans l'environnement de build et le cahier des charges
+autorise « Superset **ou équivalent** ». Metabase offre le même
+périmètre (connexion JDBC, datasets, dashboards, questions SQL).
 
 ### 10.2 Grafana (temps réel)
 
@@ -386,7 +439,7 @@ transactions).
 4. **Dataset simulé** : PaySim est agent-based (pas de données bancaires
    réelles) ; les virements `wire_transfers` sont générés avec scénarios
    LCB-FT explicites pour compenser.
-5. **Superset** lit un **repli** JDBC de Gold (Postgres) — le Delta Lake
+5. **Metabase** lit un **repli** JDBC de Gold (Postgres) — le Delta Lake
    reste la source ; un engine SQL distribué (Trino) serait plus pur.
 6. **Modèle unique** : GBT binaire ; des modèles par segment
    (corridor, canal) et l'explicabilité (SHAP) sont des perspectives.
@@ -409,7 +462,7 @@ La plateforme couvre l'ensemble de la chaîne décisionnelle exigée :
 ingestion flux + CDC, lakehouse Delta Lake en médaillon, contrôle qualité
 Great Expectations en gate, analytics Spark SQL, ML Spark MLlib avec
 feature engineering métier et suivi MLflow, orchestration Airflow avec
-rejeu Kappa démontrable, restitution Superset + Grafana temps réel, et
+rejeu Kappa démontrable, restitution Metabase + Grafana temps réel, et
 gouvernance (catalogue OpenLineage, RGPD par pseudonymisation et
 rétention). L'architecture Kappa est justifiée par la nature
 événementielle des données et la logique unique batch/stream, avec des

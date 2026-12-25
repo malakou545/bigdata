@@ -8,3 +8,6 @@ logs/
 *.log
 .DS_Store
 deploy/.minio.sys/
+.spark-jars/
+.spark-jars-min/
+.hadoop/

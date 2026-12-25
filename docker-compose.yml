@@ -87,6 +87,9 @@ services:
     environment:
       SERVICES: s3
       DEFAULT_REGION: us-east-1
+      # persistance de l'etat (bucket + objets) dans /var/lib/localstack
+      # sinon perte totale du lakehouse a chaque redemarrage du conteneur
+      PERSISTENCE: "1"
     volumes:
       - localstackdata:/var/lib/localstack
     healthcheck:

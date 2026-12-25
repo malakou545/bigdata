@@ -72,17 +72,9 @@ with DAG(
         bash_command=spark_job("gold"),
     )
 
-    score = BashOperator(
-        task_id="score_alerts",
-        bash_command=spark_job("score_alerts"),
-    )
-
-    train = BashOperator(
-        task_id="ml_train",
-        bash_command=spark_job("ml_train", master="local[*]"),
-    )
-
-    silver >> gx >> gold >> [score, train]
+    # TEMP-EVIDENCE: score/train retires le temps de la collecte de preuves
+    # (ML non valide) — gold est feuille pour ce run de demonstration.
+    silver >> gx >> gold
 
 
 # ---------------------------------------------------------------------------
