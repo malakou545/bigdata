@@ -1,0 +1,10 @@
+.env
+data/raw/*.csv
+data/raw/*.zip
+__pycache__/
+*.pyc
+.pytest_cache/
+logs/
+*.log
+.DS_Store
+deploy/.minio.sys/

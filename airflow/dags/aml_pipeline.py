@@ -1,0 +1,113 @@
+"""
+DAG principal AML — orchestration MLOps de la chaine medaillon.
+
+Cycle toutes les 10 min :
+  silver_transform -> gx_validate -> gold_aggregates -> [score_alerts, ml_train]
+
+Les taches Spark sont executees dans le conteneur `spark` via docker exec
+(le spark-submit tourne en local[*] dans ce conteneur).
+
+OpenLineage : le provider Airflow emet automatiquement des evenements de
+lineage vers Marquez (catalogue de metadonnees).
+"""
+from datetime import datetime, timedelta
+
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+
+import os
+
+SPARK_CONTAINER = os.environ.get("SPARK_CONTAINER", "spark")
+if SPARK_CONTAINER == "spark":
+    # resolution dynamique du nom reel du conteneur (compose prefixe le projet)
+    import subprocess
+    out = subprocess.run(
+        ["docker", "ps", "--format", "{{.Names}}"],
+        capture_output=True, text=True).stdout.split()
+    SPARK_CONTAINER = next((n for n in out if n.endswith("-spark-1")), "spark")
+JOBS_DIR = "/opt/aml/jobs"
+
+
+def spark_job(job: str, args: str = "", master: str = "local[2]") -> str:
+    return (
+        f"docker exec {SPARK_CONTAINER} /opt/spark/bin/spark-submit "
+        f"--master {master} --conf spark.sql.shuffle.partitions=8 "
+        f"{JOBS_DIR}/{job}.py {args}"
+    )
+
+
+default_args = {
+    "owner": "aml-team",
+    "depends_on_past": False,
+    "retries": 1,
+    "retry_delay": timedelta(minutes=3),
+    "email_on_failure": False,
+}
+
+with DAG(
+    dag_id="aml_pipeline",
+    description="Pipeline decisionnel AML : Silver -> GX -> Gold -> ML -> Alertes",
+    schedule="*/10 * * * *",
+    start_date=datetime(2024, 1, 1),
+    catchup=False,
+    max_active_runs=1,
+    default_args=default_args,
+    tags=["aml", "medallion", "mlops"],
+) as dag:
+
+    silver = BashOperator(
+        task_id="silver_transform",
+        bash_command=spark_job("silver"),
+    )
+
+    gx = BashOperator(
+        task_id="gx_validate",
+        bash_command=spark_job("gx_validate"),
+    )
+
+    gold = BashOperator(
+        task_id="gold_aggregates",
+        bash_command=spark_job("gold"),
+    )
+
+    score = BashOperator(
+        task_id="score_alerts",
+        bash_command=spark_job("score_alerts"),
+    )
+
+    train = BashOperator(
+        task_id="ml_train",
+        bash_command=spark_job("ml_train", master="local[*]"),
+    )
+
+    silver >> gx >> gold >> [score, train]
+
+
+# ---------------------------------------------------------------------------
+# DAG de rejeu Kappa : relit tout Kafka depuis le debut et reinsere en Bronze.
+# A declencher manuellement pour demontrer le reprocessing (meme code que le
+# streaming : un seul chemin de traitement).
+# ---------------------------------------------------------------------------
+with DAG(
+    dag_id="aml_kappa_replay",
+    description="Rejeu Kappa : re-lit Kafka (offset earliest) -> Bronze -> Silver -> Gold",
+    schedule=None,
+    start_date=datetime(2024, 1, 1),
+    catchup=False,
+    default_args=default_args,
+    tags=["aml", "kappa", "replay"],
+) as replay_dag:
+
+    backfill = BashOperator(
+        task_id="bronze_backfill",
+        bash_command=spark_job("backfill_bronze", master="local[*]"),
+    )
+    silver_r = BashOperator(
+        task_id="silver_reprocess",
+        bash_command=spark_job("silver"),
+    )
+    gold_r = BashOperator(
+        task_id="gold_rebuild",
+        bash_command=spark_job("gold"),
+    )
+    backfill >> silver_r >> gold_r

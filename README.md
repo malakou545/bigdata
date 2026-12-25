@@ -1,0 +1,165 @@
+# AML BigData — Plateforme décisionnelle Anti-Blanchiment (LCB-FT)
+
+Plateforme décisionnelle de bout en bout pour la **détection de blanchiment
+d'argent et de financement du terrorisme** : ingestion en flux, lakehouse
+Delta Lake (médaillon Bronze/Silver/Gold), qualité Great Expectations,
+analytics Spark SQL, Machine Learning Spark MLlib + MLflow, orchestration
+Airflow, dashboards Superset, monitoring Grafana et gouvernance (Marquez
+OpenLineage + RGPD).
+
+> **Architecture : Kappa** — un seul chemin de traitement (stream Kafka),
+> le rejeu s'effectue en relisant le journal Kafka. Justification complète
+> dans `docs/architecture.md` et `docs/rapport.md`.
+
+## Vue d'ensemble
+
+```
+ Sources                        Ingestion                 Lakehouse (Delta/LocalStack)
+ ┌──────────────┐   replay CSV   ┌──────────┐            ┌─────────────────────────┐
+ │ PaySim.csv   │ ─────────────► │ producer │ ────────►  │ Bronze  events (brut)   │
+ │ 6,36 M tx    │  topic         └──────────┘            │ Silver  transactions,   │
+ └──────────────┘  "transactions"                        │         clients (hash), │
+                                                       │         accounts,        │
+ Postgres core      cdc_writer      Debezium    ┌────► │         wire_transfers  │
+ banking (PII)  ──► (virements,      (Connect)    │      │ Gold    kpi_*, features│
+ clients/accounts/  comptes, KYC)   topics       │      │        alerts           │
+ wire_transfers                          bank.    │      └───────────┬─────────────┘
+                                                       ▲              │
+                                                       │        Spark jobs (Airflow)
+                                                       │              │
+ Services : Kafka(KRaft) · Connect/Debezium · Postgres · LocalStack(S3) · Spark ·
+           Airflow · MLflow · Superset · Grafana · Prometheus · Marquez
+```
+
+## Démarrage rapide
+
+Prérequis : Docker Desktop (≥ 8 Go RAM alloués, 16 Go recommandés), Git,
+Python 3.11+.
+
+```bash
+# 1. Dataset public PaySim (~470 Mo, CC BY-SA 4.0, miroir HuggingFace)
+./scripts/download_dataset.sh          # ou bash scripts/download_dataset.sh sous Windows
+
+# 2. Configuration
+cp .env.example .env
+
+# 3. Build + démarrage de la stack (18 services)
+docker compose up -d --build
+
+# 4. Initialisation (une fois les conteneurs sains)
+bash scripts/setup_connectors.sh       # enregistre le connecteur Debezium
+```
+
+### URLs locales
+
+| Service      | URL                              | Identifiants            |
+|--------------|----------------------------------|-------------------------|
+| Superset     | http://localhost:8088             | admin / admin           |
+| Grafana      | http://localhost:3000             | admin / admin           |
+| Airflow      | http://localhost:8080             | airflow / airflow       |
+| MLflow       | http://localhost:5000             | —                       |
+| Marquez      | http://localhost:3001             | —                       |
+| LocalStack   | http://localhost:4566 (S3 API)    | test / test             |
+| Kafka (ext.) | localhost:9092                    | PLAINTEXT               |
+| Spark UI     | http://localhost:4040             | —                       |
+
+## Pipeline de données
+
+| Couche | Contenu | Écriture |
+|--------|---------|----------|
+| **Bronze** | Events bruts Kafka (topic, key, value, timestamp) — aucune transformation | `bronze_stream.py` (Structured Streaming, continu) + `backfill_bronze.py` (rejeu) |
+| **Silver** | Transactions typées/dédupliquées, clients **pseudonymisés** (SHA-256 + sel), virements enrichis (flags smurfing/risque) | `silver.py` (batch incrémental par watermark, merge Delta idempotent) |
+| **Gold** | `kpi_hourly`, `kpi_daily`, `account_stats`, `wire_daily`, `features` (ML), `alerts` | `gold.py` + `score_alerts.py`, synchro JDBC → Postgres `gold.*` |
+
+Le contrôle qualité **Great Expectations** (`gx_validate.py`) s'exécute entre
+Silver et Gold dans le DAG et fait échouer le cycle si la suite n'est pas
+validée (gate qualité).
+
+## Machine Learning
+
+- **Features** (`gold.features`) : montant (log), soldes avant/après, ratios
+  de solde, type de transaction (one-hot), heure/jour simulés, indicateurs
+  marchand, **historique glissant du donneur** (nombre et montant des
+  transactions antérieures — feature engineering métier).
+- **Modèle** : `GBTClassifier` Spark MLlib, `weightCol` pour compenser le
+  déséquilibre (0,13 % de fraude dans PaySim), split temporel
+  (train step < 600 / test ≥ 600, pas de fuite).
+- **MLOps** : tracking MLflow (expérience `aml-fraud`), registre
+  `aml-fraud-model` avec alias `Production`, scoring planifié par Airflow
+  → table `gold.alerts` → dashboard Superset.
+
+## Orchestration
+
+- `aml_pipeline` : DAG Airflow `*/10 min` — silver → gx → gold →
+  [score_alerts, ml_train]. Exécution des jobs Spark via `docker exec`
+  dans le conteneur `spark`.
+- `aml_kappa_replay` : DAG manuel — rejoue tout Kafka (offset earliest)
+  dans Bronze puis reconstruit Silver/Gold : **démonstration Kappa**.
+- **OpenLineage** : le provider Airflow émet le lignage vers Marquez.
+
+## Gouvernance et RGPD
+
+- **Catalogue de métadonnées** : Marquez (OpenLineage) — graphe de lignage
+  datasets/jobs; Great Expectations produit des data docs; MLflow tient le
+  registre des modèles.
+- **RGPD** : les tables `clients` (Postgres, source CDC) contiennent des
+  données personnelles (nom, email, téléphone, naissance). En Silver, les
+  PII sont **pseudonymisées** (SHA-256 + sel `PII_SALT`) et les dates de
+  naissance réduites à l'année — minimisation. Le lakehouse ne conserve que
+  des identifiants métier (`client_ref`, `account_ref`) et des hash.
+- **Rétention** : Kafka 7 jours (`KAFKA_LOG_RETENTION_HOURS=168`), Bronze
+  partitionné par jour (purgeable par `event_date`), Postgres pour les
+  données opérationnelles.
+- **Sécurité** : credentials dans `.env` (non commité), bucket S3 privé (LocalStack),
+  ports exposés en local uniquement.
+
+## Structure du dépôt
+
+```
+.
+├── docker-compose.yml          # 18 services
+├── .env.example
+├── data/raw/paysim.csv         # dataset public (gitignoré, ~470 Mo)
+├── python/                     # producer.py, cdc_writer.py
+├── spark/jobs/                 # bronze_stream, backfill_bronze, silver,
+│                               # gx_validate, gold, ml_train, score_alerts
+├── airflow/dags/aml_pipeline.py
+├── superset/                   # config + création auto dashboard
+├── config/{prometheus,grafana}/
+├── postgres/init.sql           # core banking + schema gold
+├── scripts/                    # dataset, connecteurs
+└── docs/                       # proposition, architecture, rapport, slides
+```
+
+## Commandes utiles
+
+```bash
+# État de la stack
+docker compose ps
+
+# Logs d'un service
+docker compose logs -f bronze-stream spark airflow
+
+# Rejeu Kappa (reprocessing complet depuis Kafka)
+docker compose exec airflow airflow dags trigger aml_kappa_replay
+
+# Job Spark manuel
+docker exec spark /opt/spark/bin/spark-submit --master local[*] \
+  /opt/aml/jobs/gold.py
+
+# Explorer Bronze (Delta sur LocalStack S3)
+docker exec spark python - <<'EOF'
+# spark-shell / pyspark disponible dans le conteneur spark
+EOF
+```
+
+## Limites connues
+
+- Le scoring ML tourne en micro-batch (cycle Airflow) et non en continu ;
+  le flux Kafka sous-jacent est continu — suffisant pour la demo.
+- `docker exec` depuis Airflow couple l'orchestrateur au runtime Docker
+  local (acceptable en environnement pédagogique, à remplacer par un
+  cluster Spark/K8s en production).
+- PaySim est un dataset **simulé** (agent-based) — pas de données bancaires
+  réelles ; le jeu `wire_transfers` (Debezium) compense avec des scénarios
+  LCB-FT explicites.
