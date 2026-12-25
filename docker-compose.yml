@@ -87,9 +87,13 @@ services:
     environment:
       SERVICES: s3
       DEFAULT_REGION: us-east-1
-      # persistance de l'etat (bucket + objets) dans /var/lib/localstack
-      # sinon perte totale du lakehouse a chaque redemarrage du conteneur
+      # persistance de l'etat (bucket + objets) dans /var/lib/localstack.
+      # PERSISTENCE=1 seul ne sauvegarde rien : il faut aussi une strategie
+      # de save (on_shutdown) — sinon perte totale a chaque arret brutal.
       PERSISTENCE: "1"
+      SNAPSHOT_LOAD_STRATEGY: on_startup
+      SNAPSHOT_SAVE_STRATEGY: on_shutdown
+    stop_grace_period: 300s
     volumes:
       - localstackdata:/var/lib/localstack
     healthcheck:

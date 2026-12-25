@@ -94,6 +94,25 @@
   ~34M msgs pour 6,36M transactions uniques ; dédup `content_key` en
   Silver absorbe les rejeux.
 
+## Incident 25/12 ~22:00 — 2e perte lakehouse (snapshot absent)
+- **Cause** : `PERSISTENCE=1` seul ne sauvegarde RIEN — il faut aussi
+  `SNAPSHOT_SAVE_STRATEGY`. Avec la stratégie vide, les objets S3
+  (stockés en mémoire par LocalStack, `/tmp/localstack-s3-storage` = 20K)
+  sont perdus à chaque arrêt, même gracieux.
+- **Correctif** : `SNAPSHOT_LOAD_STRATEGY=on_startup`,
+  `SNAPSHOT_SAVE_STRATEGY=on_shutdown`, `stop_grace_period: 300s`
+  (le snapshot de ~1 Go prend du temps — un SIGKILL à 10 s couperait
+  la sauvegarde en deux).
+- **Perte constatée par test** : `docker restart localstack` → bucket
+  vide au retour. Toute la chaîne a été reconstruite depuis Kafka :
+  `backfill_bronze.py --limit 7200000` (319 s) → 7,2M lignes Bronze
+  (passage PaySim 1 complet steps 1–744 + ~840k doublons passage 2).
+- **Rétention** : `retention.ms=1209600000` (14 j) posé dynamiquement
+  sur le topic `transactions` + `KAFKA_LOG_RETENTION_HOURS=336`.
+- **Recommandation** : ne JAMAIS `docker stop/kill/restart` localstack
+  sans `stop_grace_period` suffisant ; idéalement backup
+  `awslocal s3 sync` avant les ops lourdes.
+
 ## Commandes clés
 ```bash
 export PATH="$PATH:/c/Program Files/Docker/Docker/resources/bin"
