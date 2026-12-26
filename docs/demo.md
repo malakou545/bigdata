@@ -57,6 +57,16 @@ docker exec -e LAKEHOUSE_BUCKET=lakehouse-sample aml-bigdata-spark-1 python3 /op
   → cube GROUPING SETS (jour/heure/type/fraude + totaux).
 - Postgres : `psql -U aml -d bank -c "SELECT * FROM gold.kpi_daily LIMIT 5"`.
 
+> **Resync Postgres manuel** : le DAG `aml_pipeline` exécute `gold.py`
+> avec `SYNC_PG=false` — Postgres `gold.*` n'est **pas** rafraîchi par le
+> pipeline. Après un rebuild Silver/Gold (rejeu Kappa, backfill),
+> resynchroniser depuis `lakehouse-sample` (sur l'hôte, voir README
+> « Exécution sur l'hôte ») :
+>
+> ```bash
+> LAKEHOUSE_BUCKET=lakehouse-sample python scripts/pg_resync_gold.py
+> ```
+
 ## 4. Machine Learning + MLOps (3 min)
 
 ```bash

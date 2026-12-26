@@ -225,3 +225,18 @@ disque C: était plein (cause racine identifiée : VHDX WSL sans espace).
 - LocalStack (S3) reste le maillon fragile : les snapshots ne sont
   écrits qu'à l'arrêt gracieux (`stop_grace_period: 300s`) — Kafka est
   la source de vérité pour tout rejeu.
+- **Postgres `gold.*` n'est pas synchronisé par le DAG** : `gold.py`
+  tourne avec `SYNC_PG=false` dans `aml_pipeline`/`aml_kappa_replay`.
+  Après un rebuild Silver/Gold, resynchroniser manuellement depuis le
+  lakehouse (Delta intact, écriture JDBC `overwrite` seule) :
+
+  ```bash
+  # mode hôte (mêmes variables d'environnement que ci-dessus)
+  LAKEHOUSE_BUCKET=lakehouse-sample python scripts/pg_resync_gold.py
+  ```
+
+  `scripts/pg_resync_gold.py` réécrit `kpi_daily`, `kpi_hourly`
+  (sans `tx_day`/`tx_hour`, comme `gold.py`), `wire_daily`, `tx_cube`
+  et `alerts` (filtrées `fraud_probability >= ALERT_THRESHOLD`, même
+  sémantique que `score_alerts`). Sans ce resync, Metabase affiche les
+  anciennes données Gold.
