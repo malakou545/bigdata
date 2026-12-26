@@ -131,6 +131,9 @@ services:
       MARQUEZ_URL: http://marquez:5000
     volumes:
       - ./spark/jobs:/opt/aml/jobs:ro
+      # artefacts MLflow : le serveur les stocke sous /mlflow-artifacts ;
+      # les jobs spark doivent voir le meme chemin pour load_model/log_model
+      - mlflowartifacts:/mlflow-artifacts
     entrypoint: ["sleep", "infinity"]
     depends_on:
       - s3-init
@@ -208,6 +211,7 @@ services:
       --port 5000
       --backend-store-uri sqlite:////mlflow/mlflow.db
       --default-artifact-root /mlflow-artifacts
+      --serve-artifacts
     volumes:
       - mlflowdata:/mlflow
       - mlflowartifacts:/mlflow-artifacts

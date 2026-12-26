@@ -172,3 +172,25 @@ bash scripts/setup_connectors.sh   # si connecteur absent
   par tâche (`LAKEHOUSE_BUCKET`, `TX_TOPIC`, `TOPIC_PATTERN`, `SYNC_PG`)
   + `inlets/outlets` Dataset (lineage Marquez). Correctif : valeurs `-e`
   quotées (le `|` de TOPIC_PATTERN cassait la commande bash).
+
+## Run DAG complet vérifié (26/12 ~00:30)
+- `aml_pipeline` run `scheduled__2026-12-26T00:10:00` : **SUCCESS** de bout
+  en bout, toutes tâches au premier essai — silver (0 nouvelles,
+  incrémental) → gx_validate → gold_aggregates → score_alerts
+  (2 790 suspects / 1 144 alertes, sync PG) ∥ ml_train
+  (AUC=0,9434 PR-AUC=0,4010, modèle v2 alias Production).
+- Précédent run `scheduled__2026-12-25T23:50:00` : SUCCESS aussi
+  (score_alerts et ml_train après retry — correctifs ci-dessous).
+- **Marquez datasets RÉELS** : inlets/outlets passés en
+  `airflow.lineage.entities.Table` (seul type converti par
+  l'extracteur OpenLineage — `airflow.datasets.Dataset` est ignoré).
+  13 datasets visibles : `bronze.events` → `silver.*` → `gold.*`
+  (namespace `s3a://lakehouse-sample`) + `mlflow/registry.aml-fraud-model`.
+- **Correctifs infra** : volume `mlflowartifacts` monté dans le
+  conteneur spark (load/log_model) + `chmod 777` (user spark non-root)
+  + `--serve-artifacts` sur le serveur MLflow (URI proxy
+  `mlflow-artifacts:/` pour les prochains runs — fini les chemins
+  `/mlflow-artifacts` locaux qui fuyaient sur l'hôte : les artefacts du
+  run hôte ont été copiés dans le volume).
+- `kafka-exporter` : flag `--kafka.server` (l'env `KAFKA_BROKERS`
+  était ignorée par le binaire) → 3/3 targets Prometheus UP.

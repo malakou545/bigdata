@@ -17,7 +17,9 @@ from airflow.operators.bash import BashOperator
 
 import os
 
-from airflow.datasets import Dataset
+# Table (et non Dataset) : c'est le seul type que l'extracteur
+# OpenLineage du provider convertit en dataset OL -> edges Marquez.
+from airflow.lineage.entities import Table
 
 SPARK_CONTAINER = os.environ.get("SPARK_CONTAINER", "spark")
 if SPARK_CONTAINER == "spark":
@@ -54,8 +56,9 @@ def spark_job(job: str, args: str = "", master: str = "local[2]",
     )
 
 
-def ds(path: str) -> Dataset:
-    return Dataset(f"s3a://{AML_BUCKET}/{path}")
+def ds(path: str) -> Table:
+    database, _, name = path.partition("/")
+    return Table(cluster=f"s3a://{AML_BUCKET}", database=database, name=name)
 
 
 BRONZE_DS = ds("bronze/events")
@@ -67,7 +70,8 @@ GOLD_DS = [ds(f"gold/{t}") for t in
             "tx_cube", "features")]
 GX_DS = ds("gold/gx_validation_result")
 ALERTS_DS = ds("gold/alerts")
-MODEL_DS = Dataset("mlflow://aml-fraud-model")
+MODEL_DS = Table(cluster="mlflow", database="registry",
+                 name="aml-fraud-model")
 
 
 default_args = {
