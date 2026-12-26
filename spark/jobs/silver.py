@@ -75,18 +75,42 @@ CDC_AFTER_SCHEMA = StructType([
     StructField("client_id", LongType()),
     StructField("account_type", StringType()),
     StructField("currency", StringType()),
-    StructField("balance", DoubleType()),
+    StructField("balance", StringType()),
     StructField("status", StringType()),
     StructField("opened_at", StringType()),
     StructField("wire_ref", StringType()),
     StructField("source_account", StringType()),
     StructField("beneficiary", StringType()),
     StructField("beneficiary_country", StringType()),
-    StructField("amount", DoubleType()),
+    # NUMERIC Postgres : Debezium emet VariableScaleDecimal = base64 du
+    # BigInteger non scale (scale=2 pour NUMERIC(18,2)) -> StringType + UDF.
+    StructField("amount", StringType()),
     StructField("corridor_risk", StringType()),
     StructField("purpose", StringType()),
     StructField("sent_at", StringType()),
 ])
+
+
+def debezium_decimal(col):
+    """Decode une valeur NUMERIC Debezium : '123.45' ou base64(BigInteger/100)."""
+    import base64
+
+    @F.udf(returnType=DoubleType())
+    def _dec(v):
+        if v is None:
+            return None
+        s = str(v).strip()
+        try:
+            return float(s)
+        except ValueError:
+            pass
+        try:
+            raw = base64.b64decode(s + "=" * (-len(s) % 4))
+            return int.from_bytes(raw, "big", signed=True) / 100.0
+        except Exception:  # noqa: BLE001
+            return None
+
+    return _dec(col)
 
 # Clés de contenu PaySim d'origine : le rejeu produit un nouvel event_id
 # (uuid) par passage, la dedup doit porter sur le contenu metier.
@@ -133,6 +157,7 @@ def merge_delta(spark, path: str, df, keys):
     tgt = DeltaTable.forPath(spark, path)
     cond = " AND ".join(f"t.{k} = s.{k}" for k in keys)
     (tgt.alias("t").merge(df.alias("s"), cond)
+     .whenMatchedUpdateAll()
      .whenNotMatchedInsertAll()
      .execute())
     return df.count()
@@ -160,6 +185,7 @@ def gx_expectations(table: str):
         return [
             ("expect_column_values_to_not_be_null", {"column": "dedup_key"}),
             ("expect_column_values_to_not_be_null", {"column": "wire_ref"}),
+            ("expect_column_values_to_not_be_null", {"column": "amount"}),
             ("expect_column_values_to_be_between",
              {"column": "amount", "min_value": 0, "strict_min": False}),
             ("expect_column_values_to_be_in_set",
@@ -178,6 +204,7 @@ def gx_expectations(table: str):
         return [
             ("expect_column_values_to_not_be_null", {"column": "dedup_key"}),
             ("expect_column_values_to_not_be_null", {"column": "account_ref"}),
+            ("expect_column_values_to_not_be_null", {"column": "balance"}),
             ("expect_column_values_to_be_between",
              {"column": "balance", "min_value": 0, "strict_min": False}),
             ("expect_table_row_count_to_be_between", {"min_value": 1}),
@@ -294,7 +321,12 @@ def clients_cols(t):
         sha2_col(F.col("full_name")).alias("full_name_hash"),
         sha2_col(F.col("email")).alias("email_hash"),
         sha2_col(F.col("phone")).alias("phone_hash"),
-        F.year(F.to_date(F.col("birth_date"))).alias("birth_year"),
+        # Debezium DATE -> int32 jours depuis epoch (peut etre negatif
+        # pour les naissances avant 1970) ; tolere aussi 'YYYY-MM-DD'.
+        F.when(F.col("birth_date").rlike("^-?[0-9]+$"),
+               F.year(F.date_add(F.lit("1970-01-01").cast("date"),
+                                 F.col("birth_date").cast("int"))))
+         .otherwise(F.year(F.to_date(F.col("birth_date")))).alias("birth_year"),
         F.col("country"),
         F.col("risk_rating"),
         F.col("kyc_status"),
@@ -308,24 +340,25 @@ def accounts_cols(t):
         F.col("client_id"),
         F.col("account_type"),
         F.col("currency"),
-        F.col("balance").cast("double").alias("balance"),
+        debezium_decimal(F.col("balance")).alias("balance"),
         F.col("status"),
         F.to_timestamp(F.col("opened_at")).alias("opened_at"))
 
 
 def wires_cols(t):
+    t = t.withColumn("_amount", debezium_decimal(F.col("amount")))
     return t.select(
         "dedup_key", "op", "ts_ms", "ingested_at",
         F.col("wire_ref"),
         F.col("source_account"),
         sha2_col(F.col("beneficiary")).alias("beneficiary_hash"),
         F.col("beneficiary_country"),
-        F.col("amount").cast("double").alias("amount"),
+        F.col("_amount").alias("amount"),
         F.col("currency"),
         F.col("corridor_risk"),
         F.col("purpose"),
         F.to_timestamp(F.col("sent_at")).alias("sent_at"),
-        ((F.col("amount") >= 8000) & (F.col("amount") < 10000)).alias("is_smurfing_amount"),
+        ((F.col("_amount") >= 8000) & (F.col("_amount") < 10000)).alias("is_smurfing_amount"),
         (F.col("corridor_risk") == "HIGH").alias("is_high_risk"))
 
 

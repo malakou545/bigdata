@@ -71,10 +71,8 @@ def main() -> None:
                          F.sum(F.col("is_fraud").cast("int")).alias("fraud_tx_count"),
                          F.sum(F.when(F.col("is_fraud"), F.col("amount")).otherwise(0)).alias("fraud_amount"),
                          F.avg("amount").alias("avg_amount"))
-                    .withColumn("kpi_ts", F.concat_ws("-", F.lit("2024-01-01"),
-                                    F.lpad((F.col("tx_day") + 1).cast("string"), 2, "0"),
-                                    F.lpad(F.col("tx_hour").cast("string"), 2, "0"))
-                                .cast("timestamp")))
+                    .withColumn("kpi_ts", F.expr(
+                        "make_timestamp(2024, 1, tx_day + 1, tx_hour, 0, 0)")))
     write_delta(kpi_hourly, "kpi_hourly", ["tx_day"])
     sync_pg(kpi_hourly.drop("tx_day", "tx_hour"), "kpi_hourly")
 
