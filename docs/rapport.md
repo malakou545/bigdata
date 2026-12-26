@@ -68,7 +68,7 @@ choisissons **Kappa** pour trois raisons :
 
 **Limites assumées** (traitées dans le rapport et la soutenance) :
 
-- La rétention Kafka (7 jours) borne la fenêtre de rejeu ; en production,
+- La rétention Kafka (14 jours) borne la fenêtre de rejeu ; en production,
   un tiering Kafka→S3 ou une rétention accrue serait nécessaire pour
   rejouer au-delà.
 - Les transformations Silver/Gold tournent en **micro-batch** (cycle
@@ -95,7 +95,7 @@ Voir `docs/architecture.md` (diagramme Mermaid complet). En résumé :
 
 | Composant | Technologie | Rôle |
 |-----------|-------------|------|
-| Broker | Apache Kafka (KRaft, cp-kafka 7.6) | Bus d'événements, rétention 7 j |
+| Broker | Apache Kafka (KRaft, cp-kafka 7.6) | Bus d'événements, rétention 14 j |
 | CDC | Debezium 2.7 (Connect) | Postgres WAL → Kafka |
 | Core banking | PostgreSQL 16 (`wal_level=logical`) | clients/accounts/wire_transfers |
 | Objet storage | LocalStack | S3 pour Delta Lake |
@@ -398,9 +398,10 @@ périmètre (connexion JDBC, datasets, dashboards, questions SQL).
 
 Dashboard « AML — Monitoring temps réel » (refresh 10 s) :
 
-- messages Kafka/s par topic (`kafka_server_brokertopicmetrics`) ;
-- **lag des consumer groups** (`kafka_consumergroup_lag`) ;
-- bytes in/out ;
+- messages Kafka/s par topic (`rate(kafka_topic_partition_current_offset)`) ;
+- offsets courants par topic (`kafka_topic_partition_current_offset`,
+  `kafka_topic_partition_oldest_offset`) ;
+- membres des consumer groups (`kafka_consumergroup_members`) ;
 - transactions Postgres/s (commit/rollback, `pg_stat_database`).
 
 Sources : `kafka-exporter` (broker JMX→Prometheus), `postgres-exporter`.
@@ -424,7 +425,7 @@ Sources : `kafka-exporter` (broker JMX→Prometheus), `postgres-exporter`.
 | Nom, email, téléphone, naissance | Postgres `clients` (source CDC) | **Pseudonymisation SHA-256+sel en Silver** ; naissance → année ; jamais de PII brute dans le lakehouse |
 | Identifiants métier (`client_ref`, `account_ref`, `nameOrig`) | Partout | Pseudonymes par conception (pas de noms) |
 | Transactions | Kafka, Bronze, Silver, Gold | Pas de PII directe ; rétention bornée |
-| Rétention | Kafka 7 j ; Bronze partitionné par jour | Purge granulaire possible par `event_date` |
+| Rétention | Kafka 14 j ; Bronze partitionné par jour | Purge granulaire possible par `event_date` |
 | Accès | Ports locaux ; credentials `.env` hors git | bucket S3 privé, Postgres local |
 
 Base légale (démo) : interest légitime / obligation légale LCB-FT ; en
