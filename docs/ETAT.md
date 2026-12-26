@@ -194,3 +194,16 @@ bash scripts/setup_connectors.sh   # si connecteur absent
   run hôte ont été copiés dans le volume).
 - `kafka-exporter` : flag `--kafka.server` (l'env `KAFKA_BROKERS`
   était ignorée par le binaire) → 3/3 targets Prometheus UP.
+
+## Rejeu Kappa sur lakehouse-sample (26/12) — DAG SUCCESS
+- `aml_kappa_replay` run `manual__2026-12-26T10:06:23` : **SUCCESS**
+  (bronze_backfill 68 s → silver_reprocess FULL_REBUILD → gold_rebuild).
+- Comparaison avant/après : `silver.transactions` = **636 262 lignes
+  avant ET après** (dédup `content_key` absorbe le double backfill) ;
+  `gold.features` = 636 262 lignes réécrites ; tables gold.* identiques.
+  Les tables CDC ont grandi (clients 34 388→39 757, accounts 42 202→
+  48 843, wire 74 328→86 260) car `cdc-writer` continue de produire —
+  la dédup `dedup_key` garde l'idempotence.
+- Incident annexe : le dagrun manuel restait `queued` car le DAG était
+  en pause (`is_paused=1`) — unpause requis pour qu'un trigger manuel
+  démarre (comportement Airflow standard).
