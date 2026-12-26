@@ -225,18 +225,44 @@ disque C: était plein (cause racine identifiée : VHDX WSL sans espace).
 - LocalStack (S3) reste le maillon fragile : les snapshots ne sont
   écrits qu'à l'arrêt gracieux (`stop_grace_period: 300s`) — Kafka est
   la source de vérité pour tout rejeu.
-- **Postgres `gold.*` n'est pas synchronisé par le DAG** : `gold.py`
-  tourne avec `SYNC_PG=false` dans `aml_pipeline`/`aml_kappa_replay`.
-  Après un rebuild Silver/Gold, resynchroniser manuellement depuis le
-  lakehouse (Delta intact, écriture JDBC `overwrite` seule) :
+- **Postgres `gold.*` est synchronisé par le DAG** : `gold.py` tourne
+  avec `SYNC_PG=false` (Delta reste la source de vérité) et la tâche
+  `pg_resync_gold` (`spark/jobs/pg_resync_gold.py`, après
+  `score_alerts`) réécrit `kpi_daily`, `kpi_hourly` (sans
+  `tx_day`/`tx_hour`, comme `gold.py`), `wire_daily`, `tx_cube` et
+  `alerts` (filtrées `fraud_probability >= ALERT_THRESHOLD`, même
+  sémantique que `score_alerts`) en JDBC `overwrite`. Pour un resync
+  manuel hors DAG (mode hôte, mêmes variables d'environnement que
+  ci-dessus) :
 
   ```bash
-  # mode hôte (mêmes variables d'environnement que ci-dessus)
-  LAKEHOUSE_BUCKET=lakehouse-sample python scripts/pg_resync_gold.py
+  LAKEHOUSE_BUCKET=lakehouse-sample python spark/jobs/pg_resync_gold.py
   ```
 
-  `scripts/pg_resync_gold.py` réécrit `kpi_daily`, `kpi_hourly`
-  (sans `tx_day`/`tx_hour`, comme `gold.py`), `wire_daily`, `tx_cube`
-  et `alerts` (filtrées `fraud_probability >= ALERT_THRESHOLD`, même
-  sémantique que `score_alerts`). Sans ce resync, Metabase affiche les
-  anciennes données Gold.
+- **Metabase se connecte en lecture seule** : le rôle PostgreSQL
+  `metabase_ro` (créé par `postgres/metabase_ro.sql`, idempotent,
+  mot de passe `METABASE_RO_PASSWORD` dans `.env`) n'a que `SELECT`
+  sur `gold.*` + `ALTER DEFAULT PRIVILEGES` pour survivre aux
+  réécritures JDBC. À appliquer sur une install neuve :
+
+  ```bash
+  docker exec -i aml-bigdata-postgres-1 psql -U aml -d bank \
+    -v mb_pass="$METABASE_RO_PASSWORD" -f - < postgres/metabase_ro.sql
+  ```
+
+- **Gate GX avant écriture Silver** : `silver.py` exécute la suite
+  GX sur chaque lot (transactions + les 3 tables CDC : non-nullité
+  des clés/`amount`/`balance`, domaines de valeurs) AVANT le merge
+  Delta ; en cas d'échec le lot part en quarantaine
+  (`silver/quarantine/<table>`) et le job sort en code 1 — rien
+  n'entre dans Silver. Test rejouable sur un bucket dédié :
+
+  ```bash
+  awslocal s3 mb s3://lakehouse-evidence   # une seule fois
+  docker exec -e LAKEHOUSE_BUCKET=lakehouse-evidence aml-bigdata-spark-1 \
+    /opt/spark/bin/spark-submit --master local[2] /opt/aml/jobs/gx_bad_batch.py
+  docker exec -e LAKEHOUSE_BUCKET=lakehouse-evidence \
+    -e TX_TOPIC=transactions_sample aml-bigdata-spark-1 \
+    /opt/spark/bin/spark-submit --master local[2] /opt/aml/jobs/silver.py
+  # -> exit 1, silver/quarantine/transactions rempli, silver/transactions absent
+  ```

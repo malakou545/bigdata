@@ -6,13 +6,13 @@ par ce script manuel (ou par un run gold.py hors DAG). A lancer sur
 l'hote apres un rebuild Silver/Gold pour rafraichir Metabase.
 
 Usage (voir README section "Execution sur l'hote") :
-    LAKEHOUSE_BUCKET=lakehouse-sample python scripts/pg_resync_gold.py
+    LAKEHOUSE_BUCKET=lakehouse-sample python spark/jobs/pg_resync_gold.py
 """
 import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "spark" / "jobs"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import get_spark, lakehouse_root  # noqa: E402
 
 GOLD = f"{lakehouse_root()}/gold"

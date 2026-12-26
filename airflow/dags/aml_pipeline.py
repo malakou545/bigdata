@@ -121,6 +121,14 @@ with DAG(
         outlets=[ALERTS_DS],
     )
 
+    resync = BashOperator(
+        task_id="pg_resync_gold",
+        # SYNC_PG=false dans gold.py : Postgres gold.* n'est alimente que
+        # par cette tache, qui reecrit les tables depuis Delta (JDBC overwrite)
+        bash_command=spark_job("pg_resync_gold"),
+        inlets=GOLD_DS + [ALERTS_DS],
+    )
+
     train = BashOperator(
         task_id="ml_train",
         bash_command=spark_job("ml_train", master="local[*]"),
@@ -129,6 +137,7 @@ with DAG(
     )
 
     silver >> gx >> gold >> [score, train]
+    score >> resync
 
 
 # ---------------------------------------------------------------------------
